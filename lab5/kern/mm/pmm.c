@@ -7,6 +7,7 @@
 #include <pmm.h>
 #include <sbi.h>
 #include <dtb.h>
+#include <proc.h>
 #include <stdio.h>
 #include <string.h>
 #include <sync.h>
@@ -600,4 +601,35 @@ static int get_pgtable_items(size_t left, size_t right, size_t start,
         return perm;
     }
     return 0;
+}
+
+/* Walk only valid Sv39 entries; leaf entries can occur at any level. */
+static void print_pgdir_level(pte_t *table, int level, uintptr_t prefix)
+{
+    int shift = PGSHIFT + 9 * level;
+    for (size_t i = 0; i < NPTEENTRY; i++)
+    {
+        pte_t entry = table[i];
+        if (!(entry & PTE_V))
+            continue;
+        uintptr_t va = prefix | ((uintptr_t)i << shift);
+        if (level == 2 && (i & 0x100))
+            va |= ~(((uintptr_t)1 << 39) - 1);
+        if ((entry & (PTE_R | PTE_W | PTE_X)) || level == 0)
+        {
+            cprintf("  va 0x%016lx -> pa 0x%016lx level %d flags 0x%03lx\n",
+                    va, PTE_ADDR(entry), level, (uintptr_t)(entry & 0x3ff));
+        }
+        else
+            print_pgdir_level((pte_t *)KADDR(PDE_ADDR(entry)), level - 1, va);
+    }
+}
+
+void print_pgdir(void)
+{
+    pde_t *pgdir = current != NULL && current->mm != NULL
+                       ? current->mm->pgdir : boot_pgdir_va;
+    cprintf("page directory %p\n", pgdir);
+    if (pgdir != NULL)
+        print_pgdir_level(pgdir, 2, 0);
 }
