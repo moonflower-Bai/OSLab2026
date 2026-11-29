@@ -109,6 +109,14 @@ void exception_handler(struct trapframe *tf)
 {
     uintptr_t epc;
 
+    //lab5 function1 2411783: user ecall resumes after the instruction.
+    if (!trap_in_kernel(tf) && tf->cause == CAUSE_USER_ECALL)
+    {
+        tf->epc += 4;
+        syscall();
+        return;
+    }
+
     // The Lab5 user exception policy is separate from Lab3's kernel probes.
     if (!trap_in_kernel(tf))
     {
@@ -162,7 +170,7 @@ void interrupt_handler(struct trapframe *tf)
     }
 }
 
-//lab5 function1 YOUR CODE update exception_handler
+//lab5 function1 2411783 update exception_handler
 
 
 static inline void trap_dispatch(struct trapframe *tf)
