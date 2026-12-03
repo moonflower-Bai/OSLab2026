@@ -111,9 +111,13 @@ ULIBDIR		+= user/libs
 
 UCFLAGS		+= $(addprefix -I,$(UINCLUDE))
 USER_BINS	:=
+USER_SRCS	:= $(call listf_cc,$(USRCDIR))
+DIVZERO_SRC	:= $(filter %/divzero.c,$(USER_SRCS))
 
 $(call add_files_cc,$(call listf_cc,$(ULIBDIR)),ulibs,$(UCFLAGS))
-$(call add_files_cc,$(call listf_cc,$(USRCDIR)),uprog,$(UCFLAGS))
+$(call add_files_cc,$(filter-out $(DIVZERO_SRC),$(USER_SRCS)),uprog,$(UCFLAGS))
+# Keep the hardware division in the divzero probe even when the divisor is zero.
+$(call add_files_cc,$(DIVZERO_SRC),uprog,$(UCFLAGS) -O0)
 
 UOBJS	:= $(call read_packet,ulibs libs)
 
@@ -263,6 +267,8 @@ MAKEOPTS		:= --quiet --no-print-directory
 
 GRADE_TMP	:= /tmp/lab5_grade
 
+# grade.sh builds the kernel once before selecting its first user program.
+grade: export DEFS += -DDEBUG_GRADE
 grade:
 	$(V)$(MAKE) $(MAKEOPTS) clean
 	$(V)$(RM) -rf $(GRADE_TMP)

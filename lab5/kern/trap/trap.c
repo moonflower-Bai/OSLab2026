@@ -152,6 +152,9 @@ void interrupt_handler(struct trapframe *tf)
     case IRQ_S_TIMER:
         clock_set_next_event();
         ticks++;
+        /* Ensure a user process that never yields cannot starve others. */
+        if (current != NULL)
+            current->need_resched = 1;
         if (ticks % TICK_NUM == 0)
         {
             print_ticks();
@@ -212,13 +215,13 @@ void trap(struct trapframe *tf)
         current->tf = otf;
         if (!in_kernel)
         {
-            if (current->flags & PF_EXITING)
-            {
-                do_exit(-E_KILLED);
-            }
             if (current->need_resched)
             {
                 schedule();
+            }
+            if (current->flags & PF_EXITING)
+            {
+                do_exit(-E_KILLED);
             }
         }
     }

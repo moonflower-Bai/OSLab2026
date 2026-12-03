@@ -183,7 +183,8 @@ test_kernel_thread_and_wait(void)
     CHECK(child->tf->gpr.s0 == (uintptr_t)thread_fn);
     CHECK(child->tf->gpr.s1 == 0x42);
     CHECK(child->tf->gpr.a0 == 0);
-    CHECK(child->tf->gpr.sp == child->kstack + KSTACKSIZE);
+    CHECK((uintptr_t)child->tf + sizeof(*child->tf) == child->kstack + KSTACKSIZE);
+    CHECK(child->tf->gpr.sp == (uintptr_t)child->tf);
     CHECK(child->tf->epc == (uintptr_t)kernel_thread_entry);
     CHECK((child->tf->status & (SSTATUS_SPP | SSTATUS_SPIE | SSTATUS_SIE)) ==
           (SSTATUS_SPP | SSTATUS_SPIE));

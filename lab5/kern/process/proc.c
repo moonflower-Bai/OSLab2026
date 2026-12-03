@@ -360,7 +360,8 @@ copy_thread(struct proc_struct *proc, uintptr_t stack, struct trapframe *tf)
     proc->tf = (struct trapframe *)(stack_top - sizeof(struct trapframe));
     *proc->tf = *tf;
     proc->tf->gpr.a0 = 0;
-    proc->tf->gpr.sp = stack != 0 ? stack : stack_top;
+    /* Keep the saved frame above the downward-growing kernel call stack. */
+    proc->tf->gpr.sp = stack != 0 ? stack : (uintptr_t)proc->tf;
     proc->context.ra = (uintptr_t)forkret;
     proc->context.sp = (uintptr_t)proc->tf;
 }
@@ -687,10 +688,88 @@ found:
 }
 
 
-// Lab4 kernel threads have no process-exit implementation yet.
+//lab5 function4 2411783
 int do_exit(int error_code)
 {
-    panic("process exit!! (code %d)", error_code);
+    if (current == idleproc || current == initproc)
+        panic("idle or init process cannot exit");
+
+    struct mm_struct *mm = current->mm;
+    if (mm != NULL)
+    {
+        /* Never free the page tables currently loaded in satp. */
+        lsatp(boot_pgdir_pa);
+        flush_tlb();
+        current->pgdir = boot_pgdir_pa;
+        bool intr_flag;
+        local_intr_save(intr_flag);
+        current->mm = NULL;
+        int references = mm_count_dec(mm);
+        local_intr_restore(intr_flag);
+        if (references == 0)
+        {
+            exit_mmap(mm);
+            put_pgdir(mm);
+            mm_destroy(mm);
+        }
+    }
+
+    bool intr_flag;
+    local_intr_save(intr_flag);
+    current->state = PROC_ZOMBIE;
+    current->exit_code = error_code;
+
+    if (current->parent != NULL &&
+        current->parent->state == PROC_SLEEPING &&
+        current->parent->wait_state == WT_CHILD)
+        wakeup_proc(current->parent);
+
+    while (current->cptr != NULL)
+    {
+        struct proc_struct *child = current->cptr;
+        current->cptr = child->optr;
+        if (child->optr != NULL)
+            child->optr->yptr = NULL;
+
+        child->parent = initproc;
+        child->yptr = NULL;
+        child->optr = initproc->cptr;
+        if (child->optr != NULL)
+            child->optr->yptr = child;
+        initproc->cptr = child;
+
+        if (child->state == PROC_ZOMBIE &&
+            initproc->state == PROC_SLEEPING && initproc->wait_state == WT_CHILD)
+            wakeup_proc(initproc);
+    }
+    local_intr_restore(intr_flag);
+
+    schedule();
+    panic("zombie process resumed after exit");
+}
+
+int do_yield(void)
+{
+    current->need_resched = 1;
+    return 0;
+}
+
+int do_kill(int pid)
+{
+    int ret = -E_INVAL;
+    bool intr_flag;
+    local_intr_save(intr_flag);
+    struct proc_struct *proc = find_proc(pid);
+    if (proc != NULL && proc != idleproc && proc != initproc &&
+        proc->state != PROC_ZOMBIE && !(proc->flags & PF_EXITING))
+    {
+        proc->flags |= PF_EXITING;
+        if (proc->state == PROC_SLEEPING && (proc->wait_state & WT_INTERRUPTED))
+            wakeup_proc(proc);
+        ret = 0;
+    }
+    local_intr_restore(intr_flag);
+    return ret;
 }
 
 
@@ -774,7 +853,13 @@ init_main(void *arg)
     assert(list_next(&proc_list) == &(initproc->list_link));
     assert(list_prev(&proc_list) == &(initproc->list_link));
     cprintf("init check memory pass.\n");
-    return 0;
+
+    /* Keep init alive after reaping all children. */
+    for (;;)
+    {
+        current->state = PROC_SLEEPING;
+        schedule();
+    }
 }
 
 void

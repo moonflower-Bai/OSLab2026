@@ -20,6 +20,10 @@
 
 static struct Page *src_pages[2];
 
+/* The init thread is created by proc_init but never runs in this test. */
+unsigned char _binary_obj___user_exit_out_start[] = {0};
+unsigned char _binary_obj___user_exit_out_size[] = {0};
+
 #define CHECK(x)                                                         \
     do                                                                   \
     {                                                                    \
@@ -60,6 +64,11 @@ void __warn(const char *file, int line, const char *fmt, ...)
 void forkrets(struct trapframe *tf)
 {
     (void)tf;
+    CHECK(0);
+}
+
+void __trapret(void)
+{
     CHECK(0);
 }
 
