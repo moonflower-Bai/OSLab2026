@@ -366,7 +366,39 @@ void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
 }
 
 
-//lab5 function3 YOUR CODE
+int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share)
+{
+    assert(start % PGSIZE == 0 && end % PGSIZE == 0);
+    assert(USER_ACCESS(start, end));
+    (void)share;
+
+    do
+    {
+        pte_t *ptep = get_pte(from, start, 0);
+        if (ptep == NULL)
+        {
+            start = ROUNDDOWN(start + PTSIZE, PTSIZE);
+            continue;
+        }
+        if (*ptep & PTE_V)
+        {
+            uint32_t perm = *ptep & PTE_USER;
+            struct Page *page = alloc_page();
+            if (page == NULL)
+            {
+                return -E_NO_MEM;
+            }
+            memcpy(page2kva(page), page2kva(pte2page(*ptep)), PGSIZE);
+            if (page_insert(to, page, start, perm) != 0)
+            {
+                free_page(page);
+                return -E_NO_MEM;
+            }
+        }
+        start += PGSIZE;
+    } while (start != 0 && start < end);
+    return 0;
+}
 
 
 int page_insert(pde_t *pgdir, struct Page *page, uintptr_t la, uint32_t perm)

@@ -302,14 +302,53 @@ put_pgdir(struct mm_struct *mm)
     free_page(kva2page(mm->pgdir));
 }
 
-// Kernel threads use the kernel page table. User address-space cloning
-// belongs to the Lab5 copy_mm exercise.
 static int
 copy_mm(uint32_t clone_flags, struct proc_struct *proc)
 {
-    (void)clone_flags;
-    (void)proc;
-    return current->mm == NULL ? 0 : -E_INVAL;
+    struct mm_struct *mm, *oldmm = current->mm;
+
+    // Kernel threads keep using the kernel page directory.
+    if (oldmm == NULL)
+    {
+        return 0;
+    }
+
+    if (clone_flags & CLONE_VM)
+    {
+        lock_mm(oldmm);
+        mm_count_inc(oldmm);
+        unlock_mm(oldmm);
+        proc->mm = oldmm;
+        proc->pgdir = PADDR(oldmm->pgdir);
+        return 0;
+    }
+
+    if ((mm = mm_create()) == NULL)
+    {
+        return -E_NO_MEM;
+    }
+    if (setup_pgdir(mm) != 0)
+    {
+        mm_destroy(mm);
+        return -E_NO_MEM;
+    }
+
+    int ret;
+    lock_mm(oldmm);
+    ret = dup_mmap(mm, oldmm);
+    unlock_mm(oldmm);
+    if (ret != 0)
+    {
+        exit_mmap(mm);
+        put_pgdir(mm);
+        mm_destroy(mm);
+        return ret;
+    }
+
+    mm_count_inc(mm);
+    proc->mm = mm;
+    proc->pgdir = PADDR(mm->pgdir);
+    return 0;
 }
 
 
