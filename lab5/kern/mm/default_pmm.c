@@ -251,7 +251,7 @@ best_fit_check(void) {
 }
 
 const struct pmm_manager default_pmm_manager = {
-    .name = "best_fit_pmm_manager",
+    .name = "default_pmm_manager",
     .init = best_fit_init,
     .init_memmap = best_fit_init_memmap,
     .alloc_pages = best_fit_alloc_pages,
