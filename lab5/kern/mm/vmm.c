@@ -37,6 +37,8 @@
 static void check_vmm(void);
 static void check_vma_struct(void);
 
+volatile unsigned int pgfault_num = 0;
+
 // mm_create -  alloc a mm_struct & initialize it.
 struct mm_struct *
 mm_create(void)
@@ -215,7 +217,8 @@ int dup_mmap(struct mm_struct *to, struct mm_struct *from)
         {
             return ret;
         }
-        ret = copy_range(to->pgdir, from->pgdir, vma->vm_start, vma->vm_end, 0);
+        bool share = 1;
+        ret = copy_range(to->pgdir, from->pgdir, vma->vm_start, vma->vm_end, share);
         if (ret != 0)
         {
             return ret;
@@ -253,13 +256,177 @@ bool copy_from_user(struct mm_struct *mm, void *dst, const void *src, size_t len
     return 1;
 }
 
+static int ensure_user_page_writable_locked(struct mm_struct *mm, uintptr_t addr)
+{
+    if (mm == NULL || mm->pgdir == NULL)
+    {
+        return -E_INVAL;
+    }
+    if (addr < USERBASE || addr >= USERTOP)
+    {
+        return -E_INVAL;
+    }
+
+    uintptr_t la = ROUNDDOWN(addr, PGSIZE);
+    struct vma_struct *vma = find_vma(mm, addr);
+    if (vma == NULL || addr < vma->vm_start)
+    {
+        return -E_INVAL;
+    }
+    if (!(vma->vm_flags & VM_WRITE))
+    {
+        return -E_INVAL;
+    }
+    if ((vma->vm_flags & VM_STACK) && addr < vma->vm_start + PGSIZE)
+    {
+        return -E_INVAL;
+    }
+
+    pte_t *ptep = get_pte(mm->pgdir, la, 0);
+    if (ptep == NULL || !(*ptep & PTE_V) || !(*ptep & PTE_U))
+    {
+        return -E_INVAL;
+    }
+
+    pte_t pte = *ptep;
+    if ((pte & PTE_W) && (pte & PTE_COW))
+    {
+        return -E_INVAL;
+    }
+    if (pte & PTE_W)
+    {
+        tlb_invalidate(mm->pgdir, la);
+        return 0;
+    }
+    if (!(pte & PTE_COW))
+    {
+        return -E_INVAL;
+    }
+
+    struct Page *page = pte2page(pte);
+    uint32_t new_perm = ((uint32_t)(pte & PTE_USER) | PTE_R | PTE_W) & ~PTE_COW;
+
+    bool intr_flag;
+    local_intr_save(intr_flag);
+    if (page_ref(page) == 1)
+    {
+        *ptep = pte_create(page2ppn(page), new_perm);
+        tlb_invalidate(mm->pgdir, la);
+        local_intr_restore(intr_flag);
+        return 0;
+    }
+    local_intr_restore(intr_flag);
+
+    struct Page *npage = alloc_page();
+    if (npage == NULL)
+    {
+        return -E_NO_MEM;
+    }
+    memcpy(page2kva(npage), page2kva(page), PGSIZE);
+
+    int ret = page_insert(mm->pgdir, npage, la, new_perm);
+    if (ret != 0)
+    {
+        free_page(npage);
+        return ret;
+    }
+    return 0;
+}
+
+int do_pgfault(struct mm_struct *mm, uint32_t error_code, uintptr_t addr)
+{
+    if (mm == NULL || mm->pgdir == NULL)
+    {
+        return -E_INVAL;
+    }
+    if (error_code != CAUSE_STORE_PAGE_FAULT)
+    {
+        return -E_INVAL;
+    }
+
+    pgfault_num++;
+
+    int ret;
+    lock_mm(mm);
+    ret = ensure_user_page_writable_locked(mm, addr);
+    unlock_mm(mm);
+    return ret;
+}
+
 bool copy_to_user(struct mm_struct *mm, void *dst, const void *src, size_t len)
 {
-    if (!user_mem_check(mm, (uintptr_t)dst, len, 1))
+    uintptr_t start = (uintptr_t)dst;
+    if (len == 0)
+    {
+        return 1;
+    }
+    if (start + len < start)
     {
         return 0;
     }
-    memcpy(dst, src, len);
+
+    if (mm == NULL)
+    {
+        if (!KERN_ACCESS(start, start + len))
+        {
+            return 0;
+        }
+        memcpy(dst, src, len);
+        return 1;
+    }
+
+    if (mm->pgdir == NULL)
+    {
+        return 0;
+    }
+
+    uintptr_t end = start + len;
+    lock_mm(mm);
+    if (!user_mem_check(mm, start, len, 1))
+    {
+        unlock_mm(mm);
+        return 0;
+    }
+
+    // Phase 1: Ensure every target page is mapped, user-accessible, and
+    // privately writable before modifying any user bytes.
+    for (uintptr_t la = ROUNDDOWN(start, PGSIZE); la < end; la += PGSIZE)
+    {
+        if (ensure_user_page_writable_locked(mm, la) != 0)
+        {
+            unlock_mm(mm);
+            return 0;
+        }
+    }
+
+    // Phase 2: Re-verify current PTE permissions under mm_lock and write
+    // through the kernel direct map to the verified private physical pages.
+    const unsigned char *ksrc = (const unsigned char *)src;
+    uintptr_t cur = start;
+    while (cur < end)
+    {
+        uintptr_t la = ROUNDDOWN(cur, PGSIZE);
+        size_t off = cur - la;
+        size_t chunk = PGSIZE - off;
+        if (chunk > end - cur)
+        {
+            chunk = end - cur;
+        }
+        pte_t *ptep = get_pte(mm->pgdir, la, 0);
+        if (ptep == NULL ||
+            ((*ptep & (PTE_V | PTE_U | PTE_W)) != (PTE_V | PTE_U | PTE_W)) ||
+            (*ptep & PTE_COW))
+        {
+            unlock_mm(mm);
+            return 0;
+        }
+        struct Page *page = pte2page(*ptep);
+        memcpy((unsigned char *)page2kva(page) + off, ksrc, chunk);
+        cur += chunk;
+        ksrc += chunk;
+    }
+
+    unlock_mm(mm);
     return 1;
 }
 

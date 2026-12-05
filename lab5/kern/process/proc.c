@@ -387,7 +387,7 @@ do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
     {
         local_intr_restore(intr_flag);
         ret = -E_NO_FREE_PROC;
-        goto bad_kstack;
+        goto bad_mm;
     }
     proc->pid = get_pid();
     hash_proc(proc);
@@ -396,6 +396,19 @@ do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
     local_intr_restore(intr_flag);
     return proc->pid;
 
+bad_mm:
+    if (proc->mm != NULL)
+    {
+        struct mm_struct *mm = proc->mm;
+        proc->mm = NULL;
+        proc->pgdir = boot_pgdir_pa;
+        if (mm_count_dec(mm) == 0)
+        {
+            exit_mmap(mm);
+            put_pgdir(mm);
+            mm_destroy(mm);
+        }
+    }
 bad_kstack:
     put_kstack(proc);
 bad_proc:
@@ -674,7 +687,10 @@ found:
     }
     if (code_store != NULL)
     {
-        *code_store = proc->exit_code;
+        if (!copy_to_user(current->mm, code_store, &(proc->exit_code), sizeof(int)))
+        {
+            return -E_INVAL;
+        }
     }
     local_intr_save(intr_flag);
     {

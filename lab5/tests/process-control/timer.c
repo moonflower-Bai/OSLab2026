@@ -15,6 +15,7 @@ static int exit_code;
 void clock_set_next_event(void) { resets++; }
 int cprintf(const char *fmt, ...) { (void)fmt; return 0; }
 void syscall(void) { abort(); }
+int do_pgfault(struct mm_struct *mm, uint32_t error_code, uintptr_t addr) { (void)mm; (void)error_code; (void)addr; return -E_INVAL; }
 void __panic(const char *file, int line, const char *fmt, ...) { abort(); }
 
 void schedule(void)

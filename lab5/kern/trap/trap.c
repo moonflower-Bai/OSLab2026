@@ -117,6 +117,18 @@ void exception_handler(struct trapframe *tf)
         return;
     }
 
+    if (!trap_in_kernel(tf) && tf->cause == CAUSE_STORE_PAGE_FAULT)
+    {
+        if (current != NULL && current->mm != NULL &&
+            do_pgfault(current->mm, (uint32_t)tf->cause, tf->tval) == 0)
+        {
+            return;
+        }
+        print_trapframe(tf);
+        do_exit(-E_KILLED);
+        return;
+    }
+
     // The Lab5 user exception policy is separate from Lab3's kernel probes.
     if (!trap_in_kernel(tf))
     {
