@@ -30,6 +30,7 @@ int do_kill(int x) { called=SYS_kill; last_value=x; return 26; }
 void cputchar(int x) { called=SYS_putc; last_value=x; }
 void print_pgdir(void) { called=SYS_pgdir; }
 bool user_mem_check(struct mm_struct *mm, uintptr_t start, size_t len, bool write) { check_write=write; return mm == &memory && start >= valid_start && start + len <= valid_end && start + len > start; }
+int do_pgfault(struct mm_struct *mm, uint32_t error_code, uintptr_t addr) { (void)mm; (void)error_code; (void)addr; return -E_INVAL; }
 #define CHECK(x) do { if (!(x)) { printf("FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
 static int invoke(uintptr_t id, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4)
 {

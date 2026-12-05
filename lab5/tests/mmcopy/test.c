@@ -142,18 +142,27 @@ check_vmas(struct mm_struct *to, struct mm_struct *from)
 }
 
 static void
-check_mapping(struct mm_struct *to, struct mm_struct *from, uintptr_t va)
+check_mapping(struct mm_struct *to, struct mm_struct *from, uintptr_t va, bool expect_cow)
 {
     pte_t *spte = get_pte(from->pgdir, va, 0);
     pte_t *tpte = get_pte(to->pgdir, va, 0);
     CHECK(spte != NULL && tpte != NULL);
     CHECK((*spte & PTE_V) && (*tpte & PTE_V));
-    CHECK((*tpte & PTE_USER) == (*spte & PTE_USER));
+    CHECK((*tpte & (PTE_USER | PTE_COW)) == (*spte & (PTE_USER | PTE_COW)));
+    CHECK((*spte & PTE_W) == 0 && (*tpte & PTE_W) == 0);
+    if (expect_cow)
+    {
+        CHECK((*spte & PTE_COW) != 0 && (*tpte & PTE_COW) != 0);
+    }
+    else
+    {
+        CHECK((*spte & PTE_COW) == 0 && (*tpte & PTE_COW) == 0);
+    }
 
     struct Page *spage = pte2page(*spte);
     struct Page *tpage = pte2page(*tpte);
-    CHECK(spage != tpage);
-    CHECK(memcmp(page2kva(spage), page2kva(tpage), PGSIZE) == 0);
+    CHECK(spage == tpage);
+    CHECK(page_ref(spage) >= 2);
 }
 
 static void
@@ -162,8 +171,8 @@ check_copied_mm(struct mm_struct *to, struct mm_struct *from)
     CHECK(to != from);
     CHECK(to->map_count == from->map_count);
     check_vmas(to, from);
-    check_mapping(to, from, TEST_VA);
-    check_mapping(to, from, TEST_VA + PGSIZE);
+    check_mapping(to, from, TEST_VA, 1);
+    check_mapping(to, from, TEST_VA + PGSIZE, 0);
     CHECK(get_page(to->pgdir, TEST_VA + 2 * PGSIZE, NULL) == NULL);
     CHECK(get_page(to->pgdir, TEST_EMPTY_VA, NULL) == NULL);
 }
@@ -218,9 +227,16 @@ int kern_init(void)
 
     struct Page *spage = get_page(from->pgdir, TEST_VA, NULL);
     struct Page *tpage = get_page(to->pgdir, TEST_VA, NULL);
-    CHECK(spage != NULL && tpage != NULL && spage != tpage);
+    CHECK(spage != NULL && tpage != NULL && spage == tpage);
+    CHECK(page_ref(spage) == 2);
+    CHECK(do_pgfault(to, CAUSE_STORE_PAGE_FAULT, TEST_VA) == 0);
+    tpage = get_page(to->pgdir, TEST_VA, NULL);
+    CHECK(tpage != NULL && tpage != spage);
+    CHECK(page_ref(spage) == 1 && page_ref(tpage) == 1);
     memset(page2kva(tpage), 0x5a, 16);
     CHECK(((unsigned char *)page2kva(spage))[0] == 0x11);
+    CHECK(do_pgfault(from, CAUSE_STORE_PAGE_FAULT, TEST_VA) == 0);
+    CHECK(get_page(from->pgdir, TEST_VA, NULL) == spage);
     destroy_test_mm(to);
 
     proc_init();

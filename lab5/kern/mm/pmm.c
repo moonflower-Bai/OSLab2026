@@ -326,8 +326,7 @@ void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
         if (pde1 & PTE_V)
         {
             pd0 = page2kva(pde2page(pde1));
-            // try to free all page tables
-            free_pd0 = 1;
+            // try to free all page tables in the requested range
             do
             {
                 pde0 = pd0[PDX0(d0start)];
@@ -349,11 +348,18 @@ void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
                         pd0[PDX0(d0start)] = 0;
                     }
                 }
-                else
-                    free_pd0 = 0;
                 d0start += PTSIZE;
             } while (d0start != 0 && d0start < d1start + PDSIZE && d0start < end);
             // free level 0 page directory only when all pde0s in it are already invalid
+            free_pd0 = 1;
+            for (int i = 0; i < NPDEENTRY; i++)
+            {
+                if (pd0[i] & PTE_V)
+                {
+                    free_pd0 = 0;
+                    break;
+                }
+            }
             if (free_pd0)
             {
                 free_page(pde2page(pde1));
@@ -370,7 +376,6 @@ int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool shar
 {
     assert(start % PGSIZE == 0 && end % PGSIZE == 0);
     assert(USER_ACCESS(start, end));
-    (void)share;
 
     do
     {
@@ -382,17 +387,46 @@ int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool shar
         }
         if (*ptep & PTE_V)
         {
-            uint32_t perm = *ptep & PTE_USER;
-            struct Page *page = alloc_page();
-            if (page == NULL)
+            struct Page *page = pte2page(*ptep);
+            uint32_t perm = *ptep & (PTE_USER | PTE_COW);
+            if (share)
             {
-                return -E_NO_MEM;
+                pte_t orig_pte = *ptep;
+                bool downgraded = 0;
+                if (perm & PTE_W)
+                {
+                    perm = (perm & ~PTE_W) | PTE_COW;
+                    *ptep = pte_create(page2ppn(page), perm);
+                    tlb_invalidate(from, start);
+                    downgraded = 1;
+                }
+                if (page_insert(to, page, start, perm) != 0)
+                {
+                    if (downgraded)
+                    {
+                        *ptep = orig_pte;
+                        tlb_invalidate(from, start);
+                    }
+                    return -E_NO_MEM;
+                }
             }
-            memcpy(page2kva(page), page2kva(pte2page(*ptep)), PGSIZE);
-            if (page_insert(to, page, start, perm) != 0)
+            else
             {
-                free_page(page);
-                return -E_NO_MEM;
+                if (perm & PTE_COW)
+                {
+                    perm = (perm & ~PTE_COW) | PTE_W;
+                }
+                struct Page *npage = alloc_page();
+                if (npage == NULL)
+                {
+                    return -E_NO_MEM;
+                }
+                memcpy(page2kva(npage), page2kva(page), PGSIZE);
+                if (page_insert(to, npage, start, perm) != 0)
+                {
+                    free_page(npage);
+                    return -E_NO_MEM;
+                }
             }
         }
         start += PGSIZE;
