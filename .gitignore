@@ -3,6 +3,7 @@
 # 构建产物
 obj/
 bin/
+build/
 
 # 评分与调试残留
 .qemu.out
@@ -19,3 +20,7 @@ lab1.zip
 # 遗留的按会话 Prompt 只保留在本地；说明文件仍纳入版本控制
 prompts/**/*.md
 !prompts/README.md
+
+# clangd 索引与编译数据库
+.cache/
+compile_commands.json
