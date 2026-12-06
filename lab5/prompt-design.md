@@ -1,6 +1,6 @@
 # Lab 5 提示词设计
 
-本文对应 Lab 5 实验报告中的练习 1、练习 3 和练习 4。每项练习先说明任务拆分和约束依据，再给出按实际实现与验证重新编写的实现提示词、验收提示词及联调修订。练习 1、4 的验收结果对应集成提交 `321c06e`；练习 3 的交付基线为 `7fe1ca5`。
+本文对应 Lab 5 实验报告中的练习 1～4 及 Challenge（COW）。每项任务先说明任务拆分和约束依据，再给出按实际实现与验证重新编写的实现提示词、验收提示词及联调修订。
 
 ## 一、练习 1 用户态系统调用
 
@@ -60,9 +60,68 @@
 
 用户态 `SYS_exec` 的输入检查仍以调用时的旧用户地址空间为准。合并版的 `do_execve` 会在读取镜像前切换旧页表，因此仍需单独验证旧用户地址中 ELF 的可读性。已通过的系统评分覆盖内核使用内嵌 ELF 启动用户程序。
 
-## 二、练习 3 用户进程地址空间复制
+## 二、练习 2 加载应用程序并执行
 
 ### 2.1 设计思路
+
+将第一个用户进程的启动链路拆分为“PCB 初始化与启动收尾”、“程序选择与用户态切换”、“地址空间替换与 ELF 装载”以及“子进程等待与僵尸回收”四个部分。`kernel_execve` 不采用内核态 `ebreak` 取巧路径，而是直接调用 `do_execve` 后把 `sp` 指向 `current->tf` 并跳转 `__trapret`，从而沿标准 `RESTORE_ALL` 与 `sret` 进入用户态。
+
+| 需要固定的约束 | 写入提示词的理由 |
+| --- | --- |
+| `alloc_proc()` 显式清零/初始化 Lab 5 字段并保持 `pgdir = boot_pgdir_pa` | 未注册 PCB 在 `proc_init` 和 `kernel_thread` 之前必须有确定的初始状态。 |
+| `kernel_execve` 直接调用 `do_execve`，成功后切 `sp` 到 `current->tf` 并跳 `__trapret` | 复用 trap 返回路径首次从 S 态进入 U 态，避免依赖内核 `ebreak` 系统调用模拟。 |
+| `do_execve` 先校验并复制程序名，再切回 `boot_pgdir_pa` 并回收旧 `mm` | 保证切换页表前已完成旧用户空间名称读取，且旧地址空间不会泄漏。 |
+| `load_icode` 校验 ELF、按段建 VMA 与页映射、建栈后再切换 `satp` 与设置 trapframe | 保证装载失败可按逆序完整回滚；`sstatus` 清除 `SPP/SIE`、置位 `SPIE` 并保留 `SUM`。 |
+| `do_wait` 先校验可写 `code_store`，再区分指定 `pid` 与 `pid == 0` 处理等待和回收 | 覆盖正常回收、无匹配子进程（`-E_BAD_PROC`）和带 `PF_EXITING` 醒来等分支。 |
+
+### 2.2 实现提示词
+
+```markdown
+#### 任务与上下文
+
+在 Lab 5 的 `kern/process/proc.c` 中完善 `alloc_proc()`、`init_main()`、`user_main()`、`kernel_execve()`、`do_execve()`、`load_icode()` 和 `do_wait()`。先对照 `proc_struct`、`mm_struct`、`vma_struct`、`trapframe`、`elfhdr`/`proghdr`、`KERNEL_EXECVE`/`KERNEL_EXECVE2` 宏及 `pmm`/`vmm` 既有接口，不修改 `copy_mm()`/`dup_mmap()`/`copy_range()`，不修改 `do_exit()`/`do_yield()`/`do_kill()`，也不更改系统调用 ABI 或 trap 入口。
+
+#### 启动链与等待回收
+
+1. `alloc_proc()` 保留清零并显式初始化 `mm = NULL`、`tf = NULL`、`wait_state = 0`、`exit_code = 0`、`cptr = yptr = optr = NULL` 和内核页目录 `pgdir`。
+2. `init_main()` 创建 `user_main` 内核线程，循环调用 `do_wait(0, NULL)` 并让出 CPU；所有子进程退出后检查 `initproc` 无子进程、`nr_process == 2` 且 `proc_list` 仅剩 `initproc`，打印 `all user-mode processes have quit.` 和 `init check memory pass.`。
+3. `user_main()` 在定义 `TEST` 宏时调用 `KERNEL_EXECVE2(TEST, TESTSTART, TESTSIZE)`，否则调用 `KERNEL_EXECVE(exit)`；失败则 `panic`。
+4. `do_wait(int pid, int *code_store)` 在 `code_store != NULL` 时校验 `sizeof(int)` 写权限。`pid != 0` 查找子进程且 `parent == current`；`pid == 0` 遍历 `current->cptr`。无匹配子进程返回 `-E_BAD_PROC`；有未退出子进程则置 `PROC_SLEEPING` / `WT_CHILD` 并 `schedule()`，醒来后若带 `PF_EXITING` 则退出。找到僵尸后拒绝 `idleproc`/`initproc`，写回退出码并在关中断保护下 `unhash_proc`、`remove_links`，最后释放内核栈和 PCB。
+
+#### ELF 装载与用户态切换
+
+1. `kernel_execve()` 调用 `do_execve()`；成功后通过内联汇编将 `sp` 指向 `current->tf` 并跳转 `__trapret`，失败原样返回错误码。
+2. `do_execve()` 用 `user_mem_check()` 校验并复制程序名（截断到 `PROC_NAME_LEN`）；若存在旧 `mm`，先切换 `satp` 回 `boot_pgdir_pa` 并执行 `sfence.vma`，递减引用计数并在归零时依次 `exit_mmap`、`put_pgdir`、`mm_destroy`。随后调用 `load_icode()`，成功则 `set_proc_name()`，失败则调用 `do_exit()`。
+3. `load_icode()` 要求 `current->mm == NULL`，校验 ELF magic、程序头表范围及各 `PT_LOAD` 的 `p_filesz <= p_memsz`、文件范围与用户地址范围；依次创建 `mm`、建立页目录、按段 `mm_map` 并通过 `pgdir_alloc_page` 复制文件数据与清零 BSS；映射用户栈 `[USTACKTOP - USTACKSIZE, USTACKTOP)` 并预分配栈顶 4 页；最后置 `mm_count = 1`、更新 `current->pgdir` 与 Sv39 `satp` 并 `sfence.vma`，配置 trapframe 的 `gpr.sp = USTACKTOP`、`epc = e_entry`、`status`（清 `SPP`/`SIE`，置 `SPIE`，保留 `SUM`）。任何失败按逆序释放页映射、页目录和 `mm`。
+```
+
+### 2.3 验收提示词
+
+```markdown
+新增 `lab5/tests/userprocess/` 独立测试，以自定义 `kern_init` 链接实际 `pmm.c`、`vmm.c`、`proc.c`、调度器和 trap 入口，在 QEMU virt 的 S 态运行并检查以下场景：
+
+| 场景 | 应观察到的结果 |
+| --- | --- |
+| `alloc_proc` 与 `kernel_thread` | 未注册 PCB 字段清零且 `pgdir == boot_pgdir_pa`；内核线程 `s0`/`s1`/`epc`/`status`/`context` 符合约定。 |
+| `do_wait` 僵尸回收与错误码 | 子进程置为 `PROC_ZOMBIE` 后可取回退出码并释放内核栈与 PCB；`do_wait(9999, NULL)` 与 `do_wait(-1, NULL)` 返回 `-E_BAD_PROC`。 |
+| `load_icode` 边界拒绝 | 空二进制、错误 magic、`p_filesz > p_memsz` 均返回错误且不残留 `mm`。 |
+| 合成 ELF 装载与权限 | R-X 代码段、RW 数据段与 BSS 清零正确；PTE 的 `U/R/W/X` 与 VMA 权限一致；用户栈顶 4 页已映射；`satp` 与 `status` 符合约定。 |
+| `do_execve` 与首次进入 U 态 | 支持内核线程首次装载及用户指针传参替换旧 `mm`；最后通过 `kernel_execve` 经 `__trapret` 与 `sret` 执行用户页 `ecall`，在 S 态捕获 `CAUSE_USER_ECALL` 并输出 `M2 USER MODE PASS`。 |
+
+运行 `sh lab5/tests/userprocess/run.sh`，如实记录尚未接齐模块四（`do_kill`/`do_yield`）时的完整内核链接边界。
+```
+
+### 2.4 联调反馈与修订
+
+| 实际现象 | 提示词补充的要求 | 验证依据 |
+| --- | --- | --- |
+| 宿主机使用 `riscv64-amd-linux-gcc` 默认启用 PIE，内核启动代码出现 GOT 依赖 | 测试脚本显式传递 `-fno-pie -fno-pic` 编译内核启动与测试代码。 | `lab5/tests/userprocess/run.sh` 编译并在 QEMU 正常运行。 |
+| `kernel_execve` 若尝试复用内核 `ebreak` 需要额外 trap 分支 | 明确要求直接调用 `do_execve` 后切 `sp` 至 `current->tf` 并跳转 `__trapret`。 | `M2 USER MODE PASS` 在 U 态成功触发 `CAUSE_USER_ECALL`。 |
+| 模块四尚未合入时，完整内核链接报 `do_kill`/`do_yield` 未定义 | 在验收记录中区分“独立模块测试通过”与“完整内核链接待模块四”。 | `userprocess` 专项通过；模块四合入后 `make grade` 130/130。 |
+
+## 三、练习 3 用户进程地址空间复制
+
+### 3.1 设计思路
 
 把 `fork` 的地址空间复制拆成策略、布局和页三层。`copy_mm` 决定内核线程跳过、`CLONE_VM` 共享还是普通 fork 复制；`dup_mmap` 按 VMA 复制区间和权限；`copy_range` 只处理页对齐区间内的有效页。先固定失败回滚的资源所有权，再固定父子进程的返回值和 trapframe 约定，避免把“复制成功”与“进程可运行”混为一谈。
 
@@ -75,7 +134,7 @@
 | 保持 `PTE_USER` 权限并分配独立物理页 | 子进程必须能独立读写，且写操作不能影响父进程。 |
 | `share` 参数保留但不启用 | 本练习交付独立复制，COW 由后续扩展实现。 |
 
-### 2.2 实现提示词
+### 3.2 实现提示词
 
 ```markdown
 #### 任务与上下文
@@ -101,7 +160,7 @@
 3. 核对子进程 `a0 == 0`、用户 `sp` 和 `epc` 保持 `fork` 语义；`share` 固定传 0，不实现 COW。
 ```
 
-### 2.3 验收提示词
+### 3.3 验收提示词
 
 ```markdown
 使用链接实际 `pmm.c`、`vmm.c`、`proc.c` 的独立测试，在 QEMU 的 S 态运行，避免只检查返回值。
@@ -117,7 +176,7 @@
 运行 `sh lab5/tests/mmcopy/run.sh`，确认输出 `M3 TEST START` 与 `M3 TEST PASS`。分配失败注入未覆盖时如实说明，不把代码审查写成运行验证。
 ```
 
-### 2.4 联调反馈与修订
+### 3.4 联调反馈与修订
 
 | 实际现象 | 提示词补充的要求 | 验证依据 |
 | --- | --- | --- |
@@ -127,9 +186,9 @@
 | 子进程返回非 0 或父进程页被改写 | 核对 `copy_thread` 的 `a0 = 0`、独立页分配和 `PTE_USER` 权限，加入写入隔离检查。 | 页内容隔离和 fork 返回值断言通过。 |
 | 回滚路径触发 `mm_count == 0` 断言 | 把 `mm_count_inc` 放在 `dup_mmap` 成功之后。 | 失败路径代码审查与回滚顺序核对。 |
 
-## 三、练习 4 其他进程控制
+## 四、练习 4 其他进程控制
 
-### 3.1 设计思路
+### 4.1 设计思路
 
 先规定每类资源由谁释放，再规定进程状态与唤醒时序。`do_exit` 可以解除退出者对用户地址空间的引用，但执行退出代码时仍依赖当前内核栈，PCB 也保存了父进程要读取的退出码。因此，退出者负责进入僵尸态并通知等待者，`do_wait` 承担最终回收。
 
@@ -140,7 +199,7 @@
 | `kill` 设置退出请求，按等待状态决定是否唤醒 | 目标进程在自己的上下文结束。可中断睡眠需要被唤醒，不可中断睡眠继续等待。 |
 | `yield` 和时钟都通过 `need_resched` 接入返回路径 | 主动让出和用户态忙等都能触发调度，调度恢复后还有机会处理新收到的终止请求。 |
 
-### 3.2 实现提示词
+### 4.2 实现提示词
 
 ```markdown
 #### 任务与上下文
@@ -165,7 +224,7 @@
 核对内核线程初始栈与预留 trapframe 的边界，以及 `initproc` 回收完子进程后留在内核的行为。沿用原版评分脚本、测试程序和断言。工具链或 QEMU 启动差异通过构建和运行配置处理，记录变更的触发条件。
 ```
 
-### 3.3 验收提示词
+### 4.3 验收提示词
 
 ```markdown
 对进程控制代码执行专项测试，用替身记录切换 `satp`、刷新 TLB、内存释放、唤醒和调度的调用。对进程关系检查双向指针，对共享资源分别观察引用仍存在和引用清零两种状态。
@@ -182,7 +241,7 @@
 运行 `sh lab5/tests/process-control/run.sh`。使用原版 `make grade` 验证 `exit` 的退出码与二次等待、`yield` 的返回，以及 `spin` 的时钟抢占、终止与回收。报告专项测试输出、原版评分及所用 QEMU 启动参数。
 ```
 
-### 3.4 联调反馈与修订
+### 4.4 联调反馈与修订
 
 | 实际现象 | 提示词补充的要求 | 验证依据 |
 | --- | --- | --- |
@@ -190,3 +249,65 @@
 | 首个用户进程装载时，内核栈可能覆盖预留帧 | 检查内核线程初始 `sp` 与 trapframe 边界，保留显式传入的用户栈。 | 内核线程栈边界专项断言和用户程序实际启动通过。 |
 | `init_main` 完成回收后若直接返回，会进入受保护的退出路径 | 要求 `initproc` 完成一致性检查后睡眠，将 CPU 交回 `idleproc`。 | `exit` 输出 `all user-mode processes have quit.` 和 `init check memory pass.`，普通内核之后仍能处理时钟中断。 |
 | 原版评分依赖除法指令结果、启动标识和结束断点 | 仅对 `divzero` 关闭优化，保留物理页分配器的 Best Fit 回调，以评分预期的名称输出启动标识，并在评分第一次构建时启用 `DEBUG_GRADE`。QEMU 10.2.1 的启动包装将镜像加载改为 `-kernel`。 | 集成版原版评分 13 项全部通过，`Total Score: 130/130`。 |
+
+## 五、Challenge 写时复制（COW）
+
+### 5.1 设计思路
+
+在已完成基础题的基础上，将普通 `fork()` 的整页深拷贝改造为按需写时复制（COW）。设计的核心在于先用 Sv39 保留软件位 `PTE_COW` 严格区分“可写共享页”与“真正只读页”，再以“页表权限状态机 + 5 条权限/TLB 不变量 + `mm_lock` 串行两阶段写回”约束所有读写与回收路径，从而同时解决性能共享、内核代写缺页、OOM 泄漏和 Dirty COW 类 TOCTOU 竞态。
+
+| 需要固定的约束 | 写入提示词的理由 |
+| --- | --- |
+| 在 `mmu.h` 定义 `PTE_COW = 0x100`（不纳入 `PTE_USER`） | 仅靠 `VM_WRITE` 与 `!PTE_W` 无法区分可写 VMA 内的显式只读 PTE 与 COW 页。 |
+| `copy_range(..., share=1)` 先降级父 PTE 再插入子 PTE，并支持失败回滚 | 父进程返回后不得命中旧可写 TLB；`page_insert` 失败时必须恢复父 PTE 并刷新 TLB。 |
+| `do_pgfault` 与 `copy_to_user` 共用 `ensure_user_page_writable_locked` | 统一锁内校验范围、VMA `VM_WRITE`、非栈保护页及 `PTE_COW`，实现 `ref == 1` 零分配恢复与 `ref > 1` 分裂拷贝。 |
+| `copy_to_user` 持 `mm_lock` 两阶段执行，第二阶段写入前重查 PTE | 消除“权限检查/COW 解除”与“写入物理页”之间的 TOCTOU 竞态窗口，并保证跨页部分失败不写入任何字节。 |
+| 修复 `do_fork` `bad_mm` 与 `exit_range` `pd0` 全扫描 | 确保 `MAX_PROCESS` 超限与多 VMA 共享页目录场景下零物理页与页表页泄漏。 |
+| 构造 Dirty COW 等价复现与对照测试 | uCore 无文件页缓存与 `madvise`，需通过 TOCTOU 模型对照验证漏洞复现与四层防御拦截。 |
+
+### 5.2 实现提示词
+
+```markdown
+#### 任务与上下文
+
+在 Lab 5 基础题之上，修改 `lab5/kern/mm/mmu.h`、`pmm.c`、`vmm.h`、`vmm.c`、`kern/trap/trap.c` 和 `kern/process/proc.c`，实现普通用户进程 `fork()` 的写时复制（COW）机制。不实现按需分页或换页，不改变 `CLONE_VM` 语义，不修改外部系统调用 ABI。
+
+#### COW 共享与写缺页处理
+
+1. 在 `mmu.h` 定义 `#define PTE_COW 0x100`。`dup_mmap()` 调用 `copy_range(..., 1)`。
+2. `copy_range(..., share=1)` 对有效源页分类处理：带 `PTE_W` 时先将父 PTE 改写为 `(perm & ~PTE_W) | PTE_COW` 并 `tlb_invalidate(from, start)`，再为子进程建立相同物理页映射（失败则恢复父 PTE 并刷新 TLB）；已带 `PTE_COW` 或真正只读页直接共享映射；`share == 0` 保留深拷贝语义。
+3. 在 `trap.c` 的 `exception_handler()` 中拦截用户态 `CAUSE_STORE_PAGE_FAULT`，调用 `do_pgfault(current->mm, tf->cause, tf->tval)`；返回 `0` 时不递增 `tf->epc` 直接重试存储指令，返回非 `0` 时打印现场并 `do_exit(-E_KILLED)`。
+4. 在 `vmm.c` 实现 `ensure_user_page_writable_locked()` 与 `do_pgfault()`：持 `mm_lock` 校验地址范围、VMA 含 `VM_WRITE`、非栈保护页、当前 PTE 含 `PTE_V | PTE_U` 且不同时存在 `PTE_W` 与 `PTE_COW`。对 `PTE_COW` 页在关中断下检查 `page_ref(page)`：`== 1` 时原地置 `PTE_W` 清 `PTE_COW` 并 `tlb_invalidate`（0 分配）；`> 1` 时分配新页拷贝 4 KiB 并调用 `page_insert` 切换映射。对真正只读页与未映射页返回 `-E_INVAL`。
+
+#### 内核安全写回与资源回收
+
+1. 实现 `copy_to_user(mm, dst, src, len)`：全程持 `mm_lock`，第一阶段校验全部页可写或解除 COW；若任一页失败立即解锁返回 `0`。第二阶段逐页重新 `get_pte(..., 0)` 核验 `(PTE_V | PTE_U | PTE_W)` 且 `!PTE_COW` 后再经 `page2kva` 写入。
+2. 将 `do_wait()` 中的 `*code_store = proc->exit_code` 替换为 `copy_to_user(current->mm, code_store, &(proc->exit_code), sizeof(int))`。
+3. 修复 `do_fork()` 在 `nr_process >= MAX_PROCESS` 时增加 `bad_mm` 回收 `mm`；修复 `exit_range()` 对 `pd0[0..NPDEENTRY-1]` 全量扫描全空后再释放 `pd0`。
+```
+
+### 5.3 验收提示词
+
+```markdown
+新增 QEMU 裸机 + 硬件 U 态测试套件 `lab5/tests/cow/` 与用户态端到端程序 `lab5/user/cowtest.c`，同步更新 `lab5/tests/mmcopy/test.c`，并产出设计报告 `lab5/cow-design-report.md`（含有限状态自动机与 Dirty COW 分析）：
+
+| 场景 | 应观察到的结果 |
+| --- | --- |
+| 父先写 / 子先写 / 多代 `fork` | 共享阶段 `Page.ref` 递增；先写方分裂新页后，最后剩余持有者 `page_ref == 1` 走零分配原地恢复（PPN 不变）。 |
+| 真正只读页、未映射页、栈保护页、`CLONE_VM` | 只读与未映射页写入被拒绝且只读页内容字节级完好；`CLONE_VM` 不置 `PTE_COW` 且不递增 `Page.ref`。 |
+| 硬件 U 态 store fault | 真实 U 态写入分别触发分裂、原地恢复以及写 `.rodata` 被 `-E_KILLED` 终止。 |
+| `copy_to_user` 与 `do_wait` COW 栈 | 跨页写入原子性成立；部分页不可写时 0 字节被修改；父进程栈页处于 COW 时 `do_wait` 正常写回退出码。 |
+| OOM 与 `exit`/`exec` 回收 | `page_ref == 1` 在 `nr_free_pages() == 0` 时仍原地恢复；`page_ref > 1` OOM 保持原页完整；全部测试前后 `nr_free_pages()` 严格守恒（0 页泄漏）。 |
+| Dirty COW 等价对照（TEST 10） | 10a 缺陷重试路径被篡改共享只读页；10b 真实内核完全拦截写入，受害者只读页 4096 字节完好。 |
+
+分别运行 `sh lab5/tests/cow/run.sh`、`sh lab5/tests/mmcopy/run.sh`、`sh lab5/tests/userprocess/run.sh`、`make -C lab5 build-cowtest` 与 `make -C lab5 grade`。
+```
+
+### 5.4 联调反馈与修订
+
+| 实际现象 | 提示词补充的要求 | 验证依据 |
+| --- | --- | --- |
+| QEMU 10.2.2 + OpenSBI v1.7 使用 `-device loader` 时跳转 `0x0` | 对齐 `lab4`，将 `lab5/Makefile` 与 `lab5/tools/grade.sh` 统一为 `-kernel bin/ucore.img`。 | 基线与 COW 改造后 `make grade` 均 130/130。 |
+| 既有 `tests/mmcopy/test.c` 断言 `fork` 立即拷贝 `spage != tpage` | 同步更新 `mmcopy` 用例以匹配 COW 初始共享、写缺页分离与原地恢复契约。 | `sh lab5/tests/mmcopy/run.sh` 输出 `M3 TEST PASS`。 |
+| `tests/syscall/test.c` 与 `tests/process-control/timer.c` 链接 `trap.c` 但未链接 `vmm.c` | 在两份独立测试文件中补充 `do_pgfault` 桩函数，保持链接兼容。 | `lab5` 完整构建与测试桩编译通过。 |
+| `do_fork` 超限分支及 `exit_range` 多 VMA 共享页目录存在回收边界缺陷 | 在 `do_fork` 增加 `bad_mm` 回收，在 `exit_range` 全扫描 `pd0` 确认全空后再释放。 | `COW TEST 6`/`7` 全部测试前后 `nr_free_pages()` 0 页泄漏。 |
