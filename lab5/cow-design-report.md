@@ -2,9 +2,9 @@
 
 ## 1. 背景与基线集成
 
-本设计在 `Dev/Lab5/baijingren/challenge` 分支上完成，首先快进集成了 Lab5 基础题提交 `aa6607b`（`origin/Dev/Lab5/hews/process-control`），涵盖第一用户进程启动（`load_icode` / `do_execve` / `kernel_execve`）、地址空间复制（`copy_range` / `dup_mmap` / `copy_mm`）、系统调用分发（`syscall` / `exception_handler`）以及进程控制（`do_exit` / `do_wait` / `do_kill` / `do_yield`）。
+本设计首先快进集成了 Lab5 基础题实现，涵盖第一用户进程启动（`load_icode` / `do_execve` / `kernel_execve`）、地址空间复制（`copy_range` / `dup_mmap` / `copy_mm`）、系统调用分发（`syscall` / `exception_handler`）以及进程控制（`do_exit` / `do_wait` / `do_kill` / `do_yield`）。
 
-在改造前的基线回归中发现，宿主机运行的 QEMU 10.2.2（内置 OpenSBI v1.7）在使用旧版 `-device loader,file=bin/ucore.img,addr=0x80200000` 启动时不会填充 `fw_dynamic_info.next_addr`（导致 OpenSBI 跳转到 `0x0000000000000000`）。参考本仓库 `lab4/Makefile` 与 `lab4/tools/grade.sh` 的一致做法，将 `lab5/Makefile` 与 `lab5/tools/grade.sh` 的启动参数统一为 `-kernel bin/ucore.img`，并在改动前完成了基线 `aa6607b` 的全量回归（`grade.sh` 13/13 满分 130/130、`userprocess` 与 `mmcopy` 通过）。
+在改造前的基线回归中发现，宿主机运行的 QEMU 10.2.2（内置 OpenSBI v1.7）在使用旧版 `-device loader,file=bin/ucore.img,addr=0x80200000` 启动时不会填充 `fw_dynamic_info.next_addr`（导致 OpenSBI 跳转到 `0x0000000000000000`）。参考本仓库 `lab4/Makefile` 与 `lab4/tools/grade.sh` 的一致做法，将 `lab5/Makefile` 与 `lab5/tools/grade.sh` 的启动参数统一为 `-kernel bin/ucore.img`，并在改动前完成了基线的全量回归（`grade.sh` 13/13 满分 130/130、`userprocess` 与 `mmcopy` 通过）。
 
 在基线之上，本实现将普通用户进程 `fork()`（不携带 `CLONE_VM`）的用户页复制由立即整页深拷贝改造为按需写时复制（COW），并同时覆盖 RISC-V 用户态写缺页处理、`copy_to_user()` 内核隔离回写、失败清理与 `exit`/`exec` 资源回收，以及针对 Dirty COW 类映射竞态的防御性保障。
 
@@ -194,7 +194,7 @@ stateDiagram-v2
 
 ## 8. 测试证据
 
-### 8.1 改造前基线回归（提交 `aa6607b`）
+### 8.1 改造前基线回归
 
 | 测试项 | 执行命令 | 实测结果 |
 | :--- | :--- | :--- |
