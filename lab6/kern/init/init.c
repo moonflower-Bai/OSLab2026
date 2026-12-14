@@ -10,6 +10,7 @@
 #include <pmm.h>
 #include <dtb.h>
 #include <vmm.h>
+#include <sched.h>
 #include <proc.h>
 #include <kmonitor.h>
 

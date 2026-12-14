@@ -22,13 +22,15 @@
 
 ## 开发进度
 
-`lab-status.json` 是章节状态的唯一事实来源。当前章节为 `lab4`，冻结章节为空。
+`lab-status.json` 是章节状态的唯一事实来源。当前章节为 `lab6`，冻结章节为空。
 
 - 已放入仓库
-  - `lab4/lab4_new/`：进程管理实验骨架；环境与使用说明见 [lab4/README.md](lab4/README.md)
+  - `lab4/`：进程管理实验代码与说明（[lab4/README.md](lab4/README.md)）
+  - `lab5/`：用户程序实验代码
+  - `lab6/`：进程调度实验骨架与前置回填基线；环境与使用说明见 [lab6/README.md](lab6/README.md)
   - `0_environment_setup.md`、`3_startdash.md`：环境说明
 - 当前分支未包含
-  - `lab1/` 至 `lab3/`、`lab5/` 至 `lab9/`；此前章节的代码请在对应历史分支查看
+  - `lab1/` 至 `lab3/`、`lab7/` 至 `lab9/`；此前章节的代码请在对应历史分支查看
 
 ## 开发规范
 

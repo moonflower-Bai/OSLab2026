@@ -55,7 +55,7 @@ _save_context:
     csrrw s0, sscratch, x0
     csrr s1, sstatus
     csrr s2, sepc
-    csrr s3, 0x143
+    csrr s3, stval
     csrr s4, scause
 
     STORE s0, 2*REGBYTES(sp)
@@ -67,14 +67,65 @@ _save_context:
 
     .macro RESTORE_ALL
 
-    #lab5:填写你在lab5中实现的代码
+    LOCAL _scratch_ready
+
+    # Keep interrupts masked until sret restores SIE from SPIE.
+    csrci sstatus, SSTATUS_SIE
+    LOAD t0, 32*REGBYTES(sp)
+    LOAD t1, 33*REGBYTES(sp)
+    LOAD t2, 34*REGBYTES(sp)
+    andi t0, t0, ~SSTATUS_SIE
+    csrw sstatus, t0
+    csrw sepc, t1
+    csrw stval, t2
+
+    # SAVE_ALL swaps onto the kernel stack only for traps from U-mode.
+    andi t0, t0, SSTATUS_SPP
+    csrw sscratch, zero
+    bnez t0, _scratch_ready
+    addi t1, sp, 36 * REGBYTES
+    csrw sscratch, t1
+_scratch_ready:
+
+    LOAD x1, 1*REGBYTES(sp)
+    LOAD x3, 3*REGBYTES(sp)
+    LOAD x4, 4*REGBYTES(sp)
+    LOAD x5, 5*REGBYTES(sp)
+    LOAD x6, 6*REGBYTES(sp)
+    LOAD x7, 7*REGBYTES(sp)
+    LOAD x8, 8*REGBYTES(sp)
+    LOAD x9, 9*REGBYTES(sp)
+    LOAD x10, 10*REGBYTES(sp)
+    LOAD x11, 11*REGBYTES(sp)
+    LOAD x12, 12*REGBYTES(sp)
+    LOAD x13, 13*REGBYTES(sp)
+    LOAD x14, 14*REGBYTES(sp)
+    LOAD x15, 15*REGBYTES(sp)
+    LOAD x16, 16*REGBYTES(sp)
+    LOAD x17, 17*REGBYTES(sp)
+    LOAD x18, 18*REGBYTES(sp)
+    LOAD x19, 19*REGBYTES(sp)
+    LOAD x20, 20*REGBYTES(sp)
+    LOAD x21, 21*REGBYTES(sp)
+    LOAD x22, 22*REGBYTES(sp)
+    LOAD x23, 23*REGBYTES(sp)
+    LOAD x24, 24*REGBYTES(sp)
+    LOAD x25, 25*REGBYTES(sp)
+    LOAD x26, 26*REGBYTES(sp)
+    LOAD x27, 27*REGBYTES(sp)
+    LOAD x28, 28*REGBYTES(sp)
+    LOAD x29, 29*REGBYTES(sp)
+    LOAD x30, 30*REGBYTES(sp)
+    LOAD x31, 31*REGBYTES(sp)
+    LOAD sp, 2*REGBYTES(sp)
     .endm
 
     .globl __alltraps
 __alltraps:
     SAVE_ALL
 
-    #lab3:填写你在lab3中完成的代码
+    mv a0, sp
+    call trap
     # sp should be the same as before "jal trap"
 
     .globl __trapret

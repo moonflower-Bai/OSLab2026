@@ -95,12 +95,89 @@ void print_regs(struct pushregs *gpr)
 
 extern struct mm_struct *check_mm_struct;
 
-//lab6 function1-2 YOUR CODE update interrupt_handler
+void interrupt_handler(struct trapframe *tf)
+{
+    uintptr_t cause = tf->cause & ~((uintptr_t)1 << 63);
+
+    switch (cause)
+    {
+    case IRQ_S_TIMER:
+        clock_set_next_event();
+        ticks++;
+        //lab6 function1-2 YOUR CODE update interrupt_handler
+        break;
+    case IRQ_S_SOFT:
+        cprintf("Supervisor software interrupt\n");
+        break;
+    case IRQ_S_EXT:
+        cprintf("Supervisor external interrupt\n");
+        break;
+    default:
+        cprintf("Unknown interrupt: cause %d\n", (int)cause);
+        print_trapframe(tf);
+        break;
+    }
+}
 
 void kernel_execve_ret(struct trapframe *tf, uintptr_t kstacktop);
 
+static uintptr_t exception_instruction_length(uintptr_t epc)
+{
+    uint16_t parcel = *(uint16_t *)epc;
+    if ((parcel & 0x3) == 0x3)
+    {
+        return 4;
+    }
+    return 2;
+}
 
-//lab5 请补充你在lab5中的代码
+void exception_handler(struct trapframe *tf)
+{
+    uintptr_t epc;
+
+    if (!trap_in_kernel(tf) && tf->cause == CAUSE_USER_ECALL)
+    {
+        tf->epc += 4;
+        syscall();
+        return;
+    }
+
+    if (!trap_in_kernel(tf) && tf->cause == CAUSE_STORE_PAGE_FAULT)
+    {
+        if (current != NULL && current->mm != NULL &&
+            do_pgfault(current->mm, (uint32_t)tf->cause, tf->tval) == 0)
+        {
+            return;
+        }
+        print_trapframe(tf);
+        do_exit(-E_KILLED);
+        return;
+    }
+
+    if (!trap_in_kernel(tf))
+    {
+        print_trapframe(tf);
+        do_exit(-E_KILLED);
+        return;
+    }
+
+    switch (tf->cause)
+    {
+    case CAUSE_ILLEGAL_INSTRUCTION:
+        epc = tf->epc;
+        cprintf("Illegal instruction at 0x%016llx\n", (unsigned long long)epc);
+        tf->epc = epc + exception_instruction_length(epc);
+        break;
+    case CAUSE_BREAKPOINT:
+        epc = tf->epc;
+        cprintf("Breakpoint at 0x%016llx\n", (unsigned long long)epc);
+        tf->epc = epc + exception_instruction_length(epc);
+        break;
+    default:
+        print_trapframe(tf);
+        panic("unexpected trap in kernel.\n");
+    }
+}
 
 
 static inline void trap_dispatch(struct trapframe *tf)
