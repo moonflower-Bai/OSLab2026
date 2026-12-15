@@ -104,7 +104,10 @@ void interrupt_handler(struct trapframe *tf)
     case IRQ_S_TIMER:
         clock_set_next_event();
         ticks++;
-        //lab6 function1-2 YOUR CODE update interrupt_handler
+        if (current != NULL)
+        {
+            sched_class_proc_tick(current);
+        }
         break;
     case IRQ_S_SOFT:
         cprintf("Supervisor software interrupt\n");
