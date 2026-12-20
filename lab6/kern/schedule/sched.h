@@ -7,6 +7,9 @@
 
 #define MAX_TIME_SLICE 5
 
+#define SJF_SCALE 256ULL
+#define SJF_INITIAL (5 * SJF_SCALE)
+
 struct proc_struct;
 
 struct run_queue;
