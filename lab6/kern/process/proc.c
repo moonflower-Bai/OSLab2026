@@ -103,6 +103,7 @@ alloc_proc(void)
         proc->rq = NULL;
         list_init(&proc->run_link);
         proc->time_slice = 0;
+        proc->predicted_burst = SJF_INITIAL;
         skew_heap_init(&proc->lab6_run_pool);
         proc->lab6_stride = 0;
         proc->lab6_priority = 1;
@@ -852,6 +853,10 @@ static int
 init_main(void *arg)
 {
     (void)arg;
+#ifdef CHALLENGE1
+    extern void challenge1(void);
+    challenge1();
+#endif
     int pid = kernel_thread(user_main, NULL, 0);
     if (pid <= 0)
     {

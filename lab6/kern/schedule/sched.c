@@ -52,7 +52,7 @@ void sched_init(void)
 {
     list_init(&timer_list);
 
-    sched_class = &default_sched_class;
+    sched_class = &ACTIVE_SCHED;
 
     rq = &__rq;
     rq->max_time_slice = MAX_TIME_SLICE;
@@ -94,6 +94,10 @@ void schedule(void)
         if (current->state == PROC_RUNNABLE)
         {
             sched_class_enqueue(current);
+        }
+        else if (current->state == PROC_SLEEPING && sched_class == &sjf_sched_class)
+        {
+            sjf_block(current);
         }
         if ((next = sched_class_pick_next()) != NULL)
         {

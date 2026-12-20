@@ -156,11 +156,23 @@ KSRCDIR		+= kern/init \
 			   kern/schedule \
 			   kern/syscall
 
-KCFLAGS		+= $(addprefix -I,$(KINCLUDE))
+SCHED ?= rr
+scheduler_rr = default_sched_class
+scheduler_fcfs = fcfs_sched_class
+scheduler_sjf = sjf_sched_class
+scheduler_priority = priority_sched_class
+ifeq ($(scheduler_$(SCHED)),)
+$(error SCHED must be rr, fcfs, sjf or priority)
+endif
+KCFLAGS += $(addprefix -I,$(KINCLUDE)) -DACTIVE_SCHED=$(scheduler_$(SCHED))
 
 $(call add_files_cc,$(call listf_cc,$(KSRCDIR)),kernel,$(KCFLAGS))
 
 KOBJS	= $(call read_packet,kernel libs)
+
+# Recompile the selection site when switching policies without make clean.
+.PHONY: force-scheduler
+$(OBJDIR)/kern/schedule/sched.o $(BINDIR)/kernel $(BINDIR)/ucore.img: force-scheduler
 
 # create kernel target
 kernel = $(call totarget,kernel)
@@ -299,3 +311,7 @@ tags:
 	$(V)find . -type f -name "*.[chS]" >cscope.files
 	$(V)cscope -bq 
 	$(V)ctags -L cscope.files
+
+.PHONY: challenge1
+challenge1:
+	@python3 tools/challenge1.py "$(QEMU)"
