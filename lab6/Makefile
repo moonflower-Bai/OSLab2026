@@ -316,3 +316,7 @@ tags:
 .PHONY: challenge1
 challenge1:
 	@python3 tools/challenge1.py "$(QEMU)"
+
+.PHONY: check-stride
+check-stride:
+	@python3 tools/check_weighted.py stride "$(QEMU)"
