@@ -158,11 +158,12 @@ KSRCDIR		+= kern/init \
 
 SCHED ?= rr
 scheduler_rr = default_sched_class
+scheduler_stride = stride_sched_class
 scheduler_fcfs = fcfs_sched_class
 scheduler_sjf = sjf_sched_class
 scheduler_priority = priority_sched_class
 ifeq ($(scheduler_$(SCHED)),)
-$(error SCHED must be rr, fcfs, sjf or priority)
+$(error SCHED must be rr, stride, fcfs, sjf or priority)
 endif
 KCFLAGS += $(addprefix -I,$(KINCLUDE)) -DACTIVE_SCHED=$(scheduler_$(SCHED))
 
