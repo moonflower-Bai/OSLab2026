@@ -9,7 +9,7 @@
 | 2412731 陈彦兴 | 模块三：Stride 调度器 | `default_sched_stride.c` 中斜堆调度、`BIG_STRIDE` 步长与 32 位回绕比较实现及权重比例验证 |
 | 2413597 白景仁 | Challenge 1：基本调度算法比较 | `basic_sched.c` 实现 FCFS、预测式 SJF 与静态优先级调度，完成真实内核线程与虚拟时钟定量对比 |
 
-本报告汇总并整合了 Lab 6 三个基础功能模块（模块一调度器框架、模块二 RR 调度、模块三 Stride 调度）与 Challenge 1（基本调度算法比较），对应的提示词设计文档见同目录下的 `prompt.md`。各模块围绕统一的 `struct sched_class` 与 `struct run_queue` 抽象展开，逐步构建起支持多策略切换的 RISC-V uCore 进程调度子系统。
+本报告涵盖 Lab 6 的三个基础模块（调度器框架、RR 调度和 Stride 调度）以及 Challenge 1 的基本调度算法比较。各模块通过统一的 `struct sched_class` 接口管理 `struct run_queue`，使 RISC-V uCore 能够切换调度策略。提示词设计见同目录下的 `prompt.md`。
 
 ---
 
@@ -40,7 +40,7 @@
 
 在 Lab 5 中，`schedule()` 直接沿全局 `proc_list` 遍历查找下一个 `PROC_RUNNABLE` 进程。Lab 6 引入了独立的 `struct run_queue` 与 `struct sched_class`：
 
-- `run_queue` 通过 `proc_num` 记录就绪队列长度，通过 `max_time_slice` 保存时间片上限（`MAX_TIME_SLICE = 5`）；`run_list` 供 RR、FCFS、SJF、Priority 等链表类策略使用，`lab6_run_pool` 供 Stride 使用斜堆查找最小步长。
+- `run_queue` 通过 `proc_num` 记录就绪队列长度，通过 `max_time_slice` 保存时间片上限（`MAX_TIME_SLICE = 5`）。RR、FCFS、SJF 和 Priority 使用链表 `run_list`。Stride 使用斜堆 `lab6_run_pool` 选出累计值最小的进程。
 - `sched_init()` 初始化 `timer_list`，根据 `SCHED` 编译选项（默认 `RR`）选定调度类并绑定静态运行队列，随后调用 `sched_class->init(rq)`。
 - `wakeup_proc()` 与 `schedule()` 在关本地中断期间通过 `sched_class_enqueue`、`sched_class_dequeue` 与 `sched_class_pick_next` 驱动就绪队列流转；若队列为空，框架统一回退至 `idleproc`。
 - `interrupt_handler()` 收到 `IRQ_S_TIMER` 后更新定时事件并递增 `ticks`，当 `current != NULL` 时调用 `sched_class_proc_tick(current)`。真正上下文切换并不在中断处理内部发生，而是在用户态 trap 返回路径或 `cpu_idle()` 检查到 `need_resched` 后进入 `schedule()` 完成。
@@ -50,7 +50,7 @@
 1. **模块一（调度器框架）**：在 `alloc_proc()` 初始化进程的调度字段并接通 `trap.c` 时钟节拍转发，是后续所有调度算法运行的前提。
 2. **模块二（RR 调度）**：利用 `run_list` 实现 $O(1)$ 先进先出时间片轮转，使内核具备默认的抢占式多任务调度能力。
 3. **模块三（Stride 调度）**：利用 `lab6_run_pool` 斜堆实现 $O(\log n)$ 最小步长选取，使 CPU 份额按 `lab6_priority` 权重成比例分配，补齐完整评分链路。
-4. **Challenge 1**：复用同一 `sched_class` 接口，对比 FCFS、预测式 SJF、Priority 与 RR 的调度表现。
+4. **Challenge 1（基本调度算法比较）** 复用 `sched_class` 接口实现 FCFS、预测式 SJF 和静态优先级调度，并与 RR 比较等待时间、响应时间与公平性。
 
 ---
 
@@ -225,4 +225,4 @@ make -C lab6 grade SCHED=stride GRADE_TMP="$(mktemp -d)"
 
 Lab 6 通过 `sched_class` 与 `run_queue` 成功将通用调度控制流与具体调度策略解耦：
 - 基础部分完成了框架接入、RR 轮转与基于斜堆和 32 位回绕比较的 Stride 加权调度，打通了 `60/60` 课程评分。
-- 扩展部分在相同框架上实现了 FCFS、预测式 SJF与静态优先级调度，并通过内核线程与虚拟时钟/QEMU 实测验证了各算法在响应时间、平均等待、吞吐量与公平性之间的经典权衡。
+- 扩展部分通过真实内核线程和虚拟时钟测试，比较了 FCFS、预测式 SJF、静态优先级与 RR 在不同负载下的响应时间、平均等待时间、吞吐量和公平性。
