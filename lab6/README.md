@@ -53,12 +53,18 @@ make grade GRADE_TMP="$grade_dir"
   - 系统调用分发（`kern/syscall/syscall.c` 与 `user/libs/syscall.c`，保留 `SYS_gettime` 与 `SYS_lab6_set_priority`）
   - 进程创建、装载、复制、等待、退出与回收（`kern/process/switch.S`、`kern/process/proc.c`）
   - 基于 `sched_class` 的 `schedule()` 调度主入口（`kern/schedule/sched.c`）
-- **保留待实现的 Lab6 练习**：
-  - `kern/process/proc.c`：`//lab6 function1-1 YOUR CODE update alloc_proc`（初始化 `rq`、`run_link`、`time_slice`、`lab6_run_pool`、`lab6_stride`、`lab6_priority`）
-  - `kern/trap/trap.c`：`//lab6 function1-2 YOUR CODE update interrupt_handler`（时钟中断调用 `sched_class_proc_tick(current)`）
-  - `kern/schedule/default_sched.c`：`//lab6 function2 YOUR CODE`（RR 调度器 `default_sched_class`）
-  - `kern/schedule/default_sched_stride.c`：`//lab6 function3 YOUR CODE`（Stride 调度器 `stride_sched_class`）
-- **说明**：
-  - 由于 `default_sched_class` 属于待实现的 Lab6 Exercise 2，当前直接在 `lab6/` 执行 `make` 会在编译完所有目标文件后于链接阶段预期报错 `undefined reference to default_sched_class`。
-  - 课程原始骨架中自带的 `kern/debug/Makefile` 与 `kern/process/tools/` 未被根 `Makefile` 和 `tools/inject.py` 使用，初始化阶段保持原样。
-  - 详细基线验证与隔离 QEMU 运行记录见 [初始化验证记录](../openspec/changes/initialize-lab6-development/verification.md)。
+
+## 调度策略和验证
+
+在 `lab6/` 下执行。默认 RR，可选 `SCHED=rr|stride|fcfs|sjf|priority`。修改策略后再次构建即可。使用下面的命令运行独立测试。
+
+```sh
+make check-stride
+make challenge1
+```
+
+Stride 专项测试使用原版 `user/priority.c`。如需手工观察，可运行 `make build-priority SCHED=stride` 后执行 `make qemu SCHED=stride`。程序结束后以 `init check memory pass.` 为内存检查成功标志，随后基线的 init 退出保护仍会触发。
+
+- [调度框架](../report/lab6-module1.md)
+- [Stride 实现和比例验证](../report/lab6-module3.md)
+- [Challenge 1 策略对比](../report/lab6-challenge1.md)
