@@ -27,7 +27,7 @@ def boot(policy, qemu):
         # The stock init process panics after its final memory check.
         try:
             log = subprocess.run([qemu, "-machine", "virt", "-nographic", "-bios", "default",
-                                  "-kernel", "bin/ucore.img"], cwd=root, timeout=8,
+                                  "-kernel", "bin/ucore.img"], cwd=root, timeout=8, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
         except subprocess.TimeoutExpired as exc:
             log = exc.stdout or b""
